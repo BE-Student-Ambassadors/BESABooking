@@ -5,6 +5,7 @@ import { collection, getDocs } from "firebase/firestore";
 import { db } from "../../src/firebase.ts";
 import api, { getAvailability as fetchAvailability, getAvailabilityRange as fetchAvailabilityRange, type AvailabilityResponse } from "../api.ts";
 import type { BookingDoc } from "./ModifyBookings.tsx";
+import { getEffectiveDayHours } from "../functions/besaTempSchedule.ts";
 
 type BookingRecord = {
   tourId?: string;
@@ -848,28 +849,11 @@ export const DynamicBookingForm: React.FC<DynamicBookingFormProps> = ({
     return `${hour.toString().padStart(2, "0")}:${minute}`;
   };
 
-  const toLocalDate = (dateStr: string) => {
-    const [y, m, d] = dateStr.split("-").map(Number);
-    return new Date(y, (m ?? 1) - 1, d ?? 1, 12, 0, 0, 0);
-  };
-
-  const dayMapping = {
-    0: "sunday",
-    1: "monday",
-    2: "tuesday",
-    3: "wednesday",
-    4: "thursday",
-    5: "friday",
-    6: "saturday",
-  } as const;
-
   const isBesaAvailable = (besa: BesaData, bookingDate: string, bookingTime: string, durationMinutes = 0) => {
     if (!bookingDate || !bookingTime) return false;
-    const date = toLocalDate(bookingDate);
-    const dayOfWeek = date.getDay() as keyof typeof dayMapping;
-    const dayKey = dayMapping[dayOfWeek];
-    const dayHours = besa.officeHours[dayKey];
-    if (!dayHours || !dayHours.available || dayHours.timeSlots.length === 0) return false;
+    // That date's one-day change if any, otherwise the weekly hours of the schedule covering it
+    const dayHours = getEffectiveDayHours(besa, bookingDate);
+    if (!dayHours.available || dayHours.timeSlots.length === 0) return false;
     const bookingTime24 = parseTime12Hour(bookingTime);
     if (!bookingTime24) return false;
     const bookingStartMins = toMinutes(bookingTime24);

@@ -30,8 +30,10 @@ Switch the Office Hours page from **List** to **Calendar** to see office hours a
 
 - Use the name tabs to pick a BESA, or **All** to see everyone at once (one colour per BESA; overlapping
   hours sit side by side, adjusted days have a dashed border, and red marks time they're out).
-- Weeks are a carousel: this week, then each week with an upcoming temporary change. The arrows (or the
-  date pills) move between them, and the weeks skipped in between are shown as dates under the title.
+- It works like a regular calendar. The arrows move one week back or forward, with no limit. **Today**
+  returns to this week, and **Go to** jumps to the week of any date. The pills under the header jump
+  to the weeks that have temporary changes. Each day shows the hours from the dated schedule covering
+  it. Weeks in a break show no hours, and for one BESA the header names the schedule that week falls in.
 - Saturday and Sunday only appear in weeks where a BESA shown has hours or is out on that day.
 - Each week lists its changes above the grid, with repeated unavailability of the same name grouped.
 - Drag an hour block to move it, or drag its bottom edge to change when it ends. A popup asks how to save it:

@@ -23,6 +23,7 @@ dist-ssr
 *.sln
 *.sw?
 .env
+*.claude/
 
 password.txt
 /project/
@@ -37,4 +38,3 @@ src/besa-booking-469920-27ffc6b3226b.json
 # Ignore Unit Tests
 src/tests
 coverage/
-

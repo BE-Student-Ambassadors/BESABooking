@@ -3,6 +3,7 @@ import { besasRepository } from "../repositories/besas.repository.js";
 import {
   getEffectiveDayHours,
   isBlockedByUnavailability,
+  normalizeOfficeHourSchedules,
   normalizeTempAdjustments,
   normalizeTempUnavailability,
 } from "../utils/besaTempSchedule.js";
@@ -44,55 +45,6 @@ function normalizeDateKey(dateStr: unknown) {
   return `${year.padStart(4, "0")}-${month.padStart(2, "0")}-${day.padStart(2, "0")}`;
 }
 
-function normalizeOfficeHours(officeHours: unknown) {
-  const normalized: Record<string, { available: boolean; timeSlots: Array<{ start: string; end: string }> }> = {};
-
-  if (!officeHours || typeof officeHours !== "object") {
-    return normalized;
-  }
-
-  Object.entries(officeHours).forEach(([day, hours]) => {
-    if (hours && typeof hours === "object" && "start" in hours && "end" in hours) {
-      const range = hours as { start?: unknown; end?: unknown };
-      normalized[day] = {
-        available: true,
-        timeSlots: [
-          {
-            start: typeof range.start === "string" ? range.start : "09:00",
-            end: typeof range.end === "string" ? range.end : "17:00",
-          },
-        ],
-      };
-      return;
-    }
-
-    if (hours && typeof hours === "object" && "available" in hours && "timeSlots" in hours) {
-      const detailed = hours as {
-        available?: unknown;
-        timeSlots?: Array<{ start?: unknown; end?: unknown }>;
-      };
-
-      normalized[day] = {
-        available: Boolean(detailed.available),
-        timeSlots: Array.isArray(detailed.timeSlots)
-          ? detailed.timeSlots.map((slot) => ({
-              start: typeof slot.start === "string" ? slot.start : "09:00",
-              end: typeof slot.end === "string" ? slot.end : "17:00",
-            }))
-          : [],
-      };
-      return;
-    }
-
-    normalized[day] = {
-      available: false,
-      timeSlots: [],
-    };
-  });
-
-  return normalized;
-}
-
 function toMinutes(time24: string) {
   const [hours, minutes] = time24.split(":").map(Number);
   return (hours ?? 0) * 60 + (minutes ?? 0);
@@ -109,10 +61,11 @@ function isBesaAvailable(
     return false;
   }
 
-  // That date's tempAdjustment hours if any, otherwise the weekly office hours
+  // That date's tempAdjustment hours if any, otherwise the weekly hours of the schedule
+  // covering that date (none on dates outside every schedule)
   const dayHours = getEffectiveDayHours(
     {
-      officeHours: normalizeOfficeHours(besa.officeHours) as Record<string, DayHours>,
+      officeHourSchedules: normalizeOfficeHourSchedules(besa.officeHourSchedules),
       tempAdjustments: normalizeTempAdjustments(besa.tempAdjustments),
     },
     bookingDate,

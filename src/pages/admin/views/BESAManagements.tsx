@@ -118,7 +118,8 @@ export default function BESAManagementView() {
     try {
       const response = await api.post('/api/besas', {
         ...newBesa,
-        officeHours: defaultOfficeHours,
+        // No office hours until a dated schedule is added on the Office Hours page
+        officeHourSchedules: [],
       });
       
       setBesas(prev => [...prev, { 
@@ -134,16 +135,6 @@ export default function BESAManagementView() {
       console.error("Error adding new BESA:", error);
       alert('Failed to add new BESA. Please try again.');
     }
-  };
-
-  const defaultOfficeHours = {
-    monday:    { available: false, start: '', end: '' },
-    tuesday:   { available: false, start: '', end: '' },
-    wednesday: { available: false, start: '', end: '' },
-    thursday:  { available: false, start: '', end: '' },
-    friday:    { available: false, start: '', end: '' },
-    saturday:  { available: false, start: '', end: '' },
-    sunday:    { available: false, start: '', end: '' }
   };
 
   const saveBesaChanges = async () => {

@@ -4,6 +4,7 @@ import { besasRepository } from "../repositories/besas.repository.js";
 import {
   getEffectiveDayHours,
   isBlockedByUnavailability,
+  normalizeOfficeHourSchedules,
   normalizeTempAdjustments,
   normalizeTempUnavailability,
 } from "../utils/besaTempSchedule.js";
@@ -296,37 +297,10 @@ async function listBookingsForDate(date: string) {
 
 type CoverageBesa = {
   supportedTourIds: string[];
-  officeHours: Record<string, DayHours>;
+  officeHourSchedules: OfficeHourSchedule[];
   tempAdjustments: TempAdjustment[];
   tempUnavailability: TempUnavailability[];
 };
-
-// Same legacy shapes the admin pages handle: { available, timeSlots } or { start, end } per day.
-function normalizeOfficeHoursForCoverage(officeHours: unknown) {
-  const normalized: Record<string, DayHours> = {};
-  if (!officeHours || typeof officeHours !== "object") return normalized;
-
-  Object.entries(officeHours as Record<string, unknown>).forEach(([day, value]) => {
-    const hours = (value ?? {}) as Record<string, unknown>;
-    if (Array.isArray(hours.timeSlots)) {
-      normalized[day] = {
-        available: Boolean(hours.available),
-        timeSlots: hours.timeSlots.flatMap((slot: unknown, index: number) => {
-          const entry = (slot ?? {}) as Record<string, unknown>;
-          return typeof entry.start === "string" && typeof entry.end === "string"
-            ? [{ id: String(index), start: entry.start, end: entry.end }]
-            : [];
-        }),
-      };
-    } else if (typeof hours.start === "string" && typeof hours.end === "string" && hours.start && hours.end) {
-      normalized[day] = { available: true, timeSlots: [{ id: "0", start: hours.start, end: hours.end }] };
-    } else {
-      normalized[day] = { available: false, timeSlots: [] };
-    }
-  });
-
-  return normalized;
-}
 
 async function listCoverageBesas(): Promise<CoverageBesa[]> {
   const besas = (await besasRepository.listActive()) as Record<string, unknown>[];
@@ -334,7 +308,7 @@ async function listCoverageBesas(): Promise<CoverageBesa[]> {
     supportedTourIds: Array.isArray(besa.supportedTourIds)
       ? besa.supportedTourIds.filter((value): value is string => typeof value === "string")
       : [],
-    officeHours: normalizeOfficeHoursForCoverage(besa.officeHours),
+    officeHourSchedules: normalizeOfficeHourSchedules(besa.officeHourSchedules),
     tempAdjustments: normalizeTempAdjustments(besa.tempAdjustments),
     // `adjustments` was the field name before tempUnavailability existed
     tempUnavailability: normalizeTempUnavailability(besa.tempUnavailability ?? besa.adjustments),
@@ -342,7 +316,7 @@ async function listCoverageBesas(): Promise<CoverageBesa[]> {
 }
 
 // At least one active BESA who supports the tour has hours on that date (tempAdjustment hours
-// if set, otherwise weekly) covering the whole tour, and isn't marked unavailable during it.
+// if set, otherwise the weekly hours of the schedule covering that date) covering the whole tour, and isn't marked unavailable during it.
 function hasBesaCoverage(besas: CoverageBesa[], tourId: string, date: string, slotStart: number, slotEnd: number) {
   return besas.some((besa) => {
     if (besa.supportedTourIds.length > 0 && !besa.supportedTourIds.includes(tourId)) return false;

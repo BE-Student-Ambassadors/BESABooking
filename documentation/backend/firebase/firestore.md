@@ -43,6 +43,12 @@ Core collections:
   - `supportedTourIds?`: array of `Tours` doc ids; empty or missing means the BESA can cover all tours
   - `officeHours`: map of day → `{ available: bool, timeSlots: [{ id, start, end }] }`
   - Legacy shapes may store `{ start, end }` per day; UI normalizes on read.
+  - `officeHourSchedules?`: dated weekly hours (type `OfficeHourSchedule`), e.g. one per quarter:
+    `{ id, startDate: 'YYYY-MM-DD', endDate: 'YYYY-MM-DD' | null, officeHours: <same map as officeHours>, label?, source?: 'calendar', calendarEventIds?, createdAt }`.
+    A date uses the weekday hours of every schedule whose range includes it (start and end inclusive). A date that no
+    schedule covers, such as a break, has no office hours. When the field is present, even as an empty array, `officeHours` is
+    ignored. Docs without the field still use `officeHours` for every date. The Google Calendar sync writes it for
+    BESAs whose hours come from the calendar.
   - `tempAdjustments?`: one-day replacement office hours (type `TempAdjustment`):
     `{ id, date: 'YYYY-MM-DD', timeSlots: [{ id, start: 'HH:mm', end: 'HH:mm' }], reason?, createdAt: ISO string }`.
     On that date, these slots replace the BESA's `officeHours` for that weekday. At most one per BESA per date.

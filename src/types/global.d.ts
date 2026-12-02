@@ -131,6 +131,19 @@ declare global {
         timeSlots: TimeSlot[];
     };
 
+    // A weekly pattern that applies only from startDate to endDate (inclusive), e.g. one quarter.
+    // Dates no schedule covers have no office hours. Docs without officeHourSchedules use officeHours.
+    type OfficeHourSchedule = {
+        id: string;
+        startDate: string; // YYYY-MM-DD
+        endDate: string | null; // YYYY-MM-DD; null = no end date
+        officeHours: Record<string, DayHours>; // monday..sunday
+        label?: string; // e.g. "Fall 2026"
+        source?: "calendar"; // written by the Google Calendar sync; absent for admin-added entries
+        calendarEventIds?: string[]; // the recurring series it came from
+        createdAt: string; // ISO timestamp
+    };
+
     // Temporary, date-specific schedule changes, stored as arrays on the Besas doc
     // alongside officeHours. Helpers live in src/functions/besaTempSchedule.ts.
 
@@ -171,6 +184,7 @@ declare global {
         officeHours: {
             [day: string]: DayHours;
         };
+        officeHourSchedules?: OfficeHourSchedule[];
         tempAdjustments?: TempAdjustment[];
         tempUnavailability?: TempUnavailability[];
     }
@@ -226,6 +240,7 @@ declare global {
         saturday: OfficeHours;
         sunday: OfficeHours;
       };
+      officeHourSchedules?: OfficeHourSchedule[];
       tempAdjustments?: TempAdjustment[];
       tempUnavailability?: TempUnavailability[];
     };
