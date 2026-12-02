@@ -2,7 +2,13 @@ import { besasRepository } from "../repositories/besas.repository.js";
 import { bookingsRepository } from "../repositories/bookings.repository.js";
 import { toursRepository } from "../repositories/tours.repository.js";
 import { assignmentService } from "./assignment.service.js";
-import { normalizeTempAdjustments, normalizeTempUnavailability } from "../utils/besaTempSchedule.js";
+import {
+  getLocalDateString,
+  getWeeklyHoursForDate,
+  normalizeOfficeHourSchedules,
+  normalizeTempAdjustments,
+  normalizeTempUnavailability,
+} from "../utils/besaTempSchedule.js";
 import { AppError } from "../utils/errors.js";
 
 const dayMapping = {
@@ -15,7 +21,6 @@ const dayMapping = {
   6: "saturday",
 } as const;
 
-type NormalizedOfficeHours = Record<string, { available: boolean; timeSlots: Array<{ id: string; start: string; end: string }> }>;
 type NormalizedTour = Record<string, unknown> & { tourId: string };
 type BesaAssignment = { name: string; email: string };
 type NormalizedBooking = Record<string, unknown> & {
@@ -75,61 +80,6 @@ function normalizeDateKey(dateStr: unknown) {
   return `${year.padStart(4, "0")}-${month.padStart(2, "0")}-${day.padStart(2, "0")}`;
 }
 
-function createId(prefix: string, index: number) {
-  return `${prefix}-${index + 1}`;
-}
-
-function normalizeOfficeHours(officeHours: unknown): NormalizedOfficeHours {
-  const normalized: NormalizedOfficeHours = {};
-
-  if (!officeHours || typeof officeHours !== "object") {
-    return normalized;
-  }
-
-  Object.entries(officeHours).forEach(([day, hours]) => {
-    if (hours && typeof hours === "object" && "start" in hours && "end" in hours) {
-      const range = hours as { start?: unknown; end?: unknown };
-      normalized[day] = {
-        available: true,
-        timeSlots: [
-          {
-            id: createId(day, 0),
-            start: typeof range.start === "string" ? range.start : "09:00",
-            end: typeof range.end === "string" ? range.end : "17:00",
-          },
-        ],
-      };
-      return;
-    }
-
-    if (hours && typeof hours === "object" && "available" in hours && "timeSlots" in hours) {
-      const detailed = hours as {
-        available?: unknown;
-        timeSlots?: Array<{ id?: unknown; start?: unknown; end?: unknown }>;
-      };
-
-      normalized[day] = {
-        available: Boolean(detailed.available),
-        timeSlots: Array.isArray(detailed.timeSlots)
-          ? detailed.timeSlots.map((slot, index) => ({
-              id: typeof slot.id === "string" ? slot.id : createId(day, index),
-              start: typeof slot.start === "string" ? slot.start : "09:00",
-              end: typeof slot.end === "string" ? slot.end : "17:00",
-            }))
-          : [],
-      };
-      return;
-    }
-
-    normalized[day] = {
-      available: false,
-      timeSlots: [],
-    };
-  });
-
-  return normalized;
-}
-
 function normalizeBesa(besa: Record<string, unknown>) {
   return {
     id: typeof besa.id === "string" ? besa.id : "",
@@ -140,9 +90,10 @@ function normalizeBesa(besa: Record<string, unknown>) {
     supportedTourIds: Array.isArray(besa.supportedTourIds)
       ? besa.supportedTourIds.filter((value): value is string => typeof value === "string")
       : [],
-    officeHours: normalizeOfficeHours(besa.officeHours),
     // "calendar" when the weekly hours come from Google Calendar (set by the Firebase sync)
     ...(besa.officeHoursSource === "calendar" ? { officeHoursSource: "calendar" as const } : {}),
+    // Dated weekly hours; a BESA has no office hours outside them
+    officeHourSchedules: normalizeOfficeHourSchedules(besa.officeHourSchedules),
     tempAdjustments: normalizeTempAdjustments(besa.tempAdjustments),
     // `adjustments` was the field name before tempUnavailability existed
     tempUnavailability: normalizeTempUnavailability(besa.tempUnavailability ?? besa.adjustments),
@@ -281,23 +232,31 @@ function enrichBesasWithStats(
   });
 }
 
+// Who works when over the next seven days (today onward), one entry per weekday, using the
+// schedule that covers each of those dates. A weekday in a break has no entry.
 function buildCompiledSchedule(besas: ReturnType<typeof normalizeBesa>[]) {
   const orderedDays = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
   const schedule: Record<string, { timeSlots: Array<{ start: string; end: string; besas: string[] }> }> = {};
+  const today = new Date();
+  const dateForDay: Record<string, string> = {};
+  for (let offset = 0; offset < 7; offset += 1) {
+    const date = new Date(today.getFullYear(), today.getMonth(), today.getDate() + offset, 12);
+    dateForDay[dayMapping[date.getDay() as keyof typeof dayMapping]] = getLocalDateString(date);
+  }
 
   orderedDays.forEach((day) => {
-    const availableBesas = besas.filter((besa) => {
-      const dayHours = besa.officeHours[day];
-      return dayHours?.available && dayHours.timeSlots.length > 0;
+    const hoursByBesa = besas.flatMap((besa) => {
+      const dayHours = getWeeklyHoursForDate(besa, dateForDay[day]);
+      return dayHours.available && dayHours.timeSlots.length > 0 ? [{ besa, dayHours }] : [];
     });
 
-    if (availableBesas.length === 0) {
+    if (hoursByBesa.length === 0) {
       return;
     }
 
     const allTimeSlots: Array<{ start: string; end: string; besas: string[] }> = [];
-    availableBesas.forEach((besa) => {
-      besa.officeHours[day].timeSlots.forEach((slot) => {
+    hoursByBesa.forEach(({ besa, dayHours }) => {
+      dayHours.timeSlots.forEach((slot) => {
         const existing = allTimeSlots.find((entry) => entry.start === slot.start && entry.end === slot.end);
         if (existing) {
           existing.besas.push(besa.name);

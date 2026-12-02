@@ -1,11 +1,12 @@
 import { useState, useEffect } from 'react';
-import { Edit3, Save, Plus, Trash2, ChevronDown, ChevronRight, CalendarX, CalendarClock, History, List, CalendarDays } from 'lucide-react';
+import { Plus, Trash2, ChevronDown, ChevronRight, CalendarX, CalendarClock, History, List, CalendarDays } from 'lucide-react';
 import api from '../../../api';
 import {
   generateTempId,
-  getDayKeyForDate,
   getEffectiveDayHours,
   getLocalDateString,
+  getSchedulesForDate,
+  getWeeklyHoursForDate,
   sameSlots,
   sortByDate,
   splitByDate,
@@ -13,6 +14,7 @@ import {
 import { groupUnavailabilityByName, type UnavailabilityGroup } from '../../../functions/groupUnavailability.ts';
 import OfficeHoursCalendar from './officeHoursCalendar.tsx';
 import OfficeHoursCalendarSources from './officeHoursCalendarSources.tsx';
+import OfficeHourSchedulesList, { type ScheduleSave } from './officeHourSchedulesList.tsx';
 
 interface TimeSlot {
   start: string;
@@ -20,10 +22,6 @@ interface TimeSlot {
   id: string;
 }
 
-interface DayHours {
-  available: boolean;
-  timeSlots: TimeSlot[];
-}
 
 interface Besa {
   id: string;
@@ -31,9 +29,7 @@ interface Besa {
   email: string;
   status: string;
   role: string;
-  officeHours: {
-    [day: string]: DayHours;
-  };
+  officeHourSchedules: OfficeHourSchedule[]; // dated weekly hours; dates outside them have none
   tempAdjustments: TempAdjustment[];
   tempUnavailability: TempUnavailability[];
   officeHoursSource?: 'calendar'; // weekly hours come from Google Calendar
@@ -73,7 +69,6 @@ const emptyUnavailabilityDraft = (): UnavailabilityDraft => ({
 export default function OfficeHoursView() {
   const [besas, setBesas] = useState<Besa[]>([]);
   const [compiledSchedule, setCompiledSchedule] = useState<Record<string, { timeSlots: { start: string; end: string; besas: string[] }[] }>>({});
-  const [editingOfficeHours, setEditingOfficeHours] = useState<string | null>(null);
   const [expandedBesas, setExpandedBesas] = useState<Set<string>>(new Set());
   const [adjustmentDrafts, setAdjustmentDrafts] = useState<Record<string, AdjustmentDraft>>({});
   const [unavailabilityDrafts, setUnavailabilityDrafts] = useState<Record<string, UnavailabilityDraft>>({});
@@ -110,8 +105,6 @@ export default function OfficeHoursView() {
     void loadOfficeHoursData();
   }, []);
 
-  const generateId = () => Math.random().toString(36).substr(2, 9);
-
   {/* Convert 24hr to 12hr format */}
   const formatTime12Hour = (time24: string) => {
     if (!time24) return '';
@@ -120,22 +113,6 @@ export default function OfficeHoursView() {
     const ampm = hour >= 12 ? 'PM' : 'AM';
     const hour12 = hour % 12 || 12;
     return `${hour12}:${minutes} ${ampm}`;
-  };
-
-   {/* Convert 12hr to 24hr format */}
-  const formatTime24Hour = (time12: string) => {
-    if (!time12) return '';
-    const [time, ampm] = time12.split(' ');
-    const [hours, minutes] = time.split(':');
-    let hour = parseInt(hours, 10);
-    
-    if (ampm === 'PM' && hour !== 12) {
-      hour += 12;
-    } else if (ampm === 'AM' && hour === 12) {
-      hour = 0;
-    }
-    
-    return `${hour.toString().padStart(2, '0')}:${minutes}`;
   };
 
   const toggleBesaExpansion = (besaId: string) => {
@@ -150,114 +127,15 @@ export default function OfficeHoursView() {
     });
   };
 
-  const addTimeSlot = (besaId: string, day: string) => {
-    setBesas(prev => prev.map(besa =>
-      besa.id === besaId
-        ? {
-          ...besa,
-          officeHours: {
-            ...besa.officeHours,
-            [day]: {
-              ...besa.officeHours[day],
-              timeSlots: [
-                ...besa.officeHours[day].timeSlots,
-                { id: generateId(), start: '09:00', end: '10:00' }
-              ]
-            }
-          }
-        }
-        : besa
-    ));
-  };
-
-  const removeTimeSlot = (besaId: string, day: string, slotId: string) => {
-    setBesas(prev => prev.map(besa =>
-      besa.id === besaId
-        ? {
-          ...besa,
-          officeHours: {
-            ...besa.officeHours,
-            [day]: {
-              ...besa.officeHours[day],
-              timeSlots: besa.officeHours[day].timeSlots.filter(slot => slot.id !== slotId)
-            }
-          }
-        }
-        : besa
-    ));
-  };
-
-  const updateTimeSlot = (besaId: string, day: string, slotId: string, field: 'start' | 'end', value: string) => {
-    setBesas(prev => prev.map(besa =>
-      besa.id === besaId
-        ? {
-          ...besa,
-          officeHours: {
-            ...besa.officeHours,
-            [day]: {
-              ...besa.officeHours[day],
-              timeSlots: besa.officeHours[day].timeSlots.map(slot =>
-                slot.id === slotId ? { ...slot, [field]: value } : slot
-              )
-            }
-          }
-        }
-        : besa
-    ));
-  };
-
-  const updateBesaAvailability = (besaId: string, day: string, available: boolean) => {
-    setBesas(prev => prev.map(besa =>
-      besa.id === besaId
-        ? {
-          ...besa,
-          officeHours: {
-            ...besa.officeHours,
-            [day]: {
-              ...besa.officeHours[day],
-              available,
-              timeSlots: available ? (besa.officeHours[day]?.timeSlots || [{ id: generateId(), start: '09:00', end: '17:00' }]) : []
-            }
-          }
-        }
-        : besa
-    ));
-  };
-
-  const saveOfficeHoursChanges = async (besa: Besa): Promise<boolean> => {
-    try {
-      const response = await api.patch(`/api/besas/${besa.id}/office-hours`, {
-        officeHours: besa.officeHours,
-      });
-      const updatedBesa = response.data as Besa;
-      // The response is the raw Firestore doc; keep the normalized temp-change arrays from local state.
-      setBesas((prev) => prev.map((entry) => (
-        entry.id === besa.id
-          ? { ...updatedBesa, tempAdjustments: entry.tempAdjustments, tempUnavailability: entry.tempUnavailability }
-          : entry
-      )));
-      const refreshed = await api.get<{
-        besas: Besa[];
-        compiledSchedule: Record<string, { timeSlots: { start: string; end: string; besas: string[] }[] }>;
-      }>('/api/admin/office-hours');
-      setCompiledSchedule(refreshed.data.compiledSchedule);
-      return true;
-    } catch (error) {
-      console.error('Failed to save office hours:', error);
-      alert('Failed to save changes. Please try again.');
-      return false;
-    }
-  };
-
   // ---------- Temporary schedule changes ----------
   // tempAdjustments: one-day replacement office hours. tempUnavailability: time the BESA is out.
-  // Both save immediately, independent of the weekly office-hours Edit/Save flow.
+  // Both save immediately.
   const today = getLocalDateString();
 
   // Start a one-day adjustment from the BESA's usual hours for that weekday
   const getUsualSlotsForDate = (besa: Besa, date: string): TimeSlot[] => {
-    const weekly = besa.officeHours[getDayKeyForDate(date)];
-    const slots = weekly?.available && weekly.timeSlots.length > 0
+    const weekly = getWeeklyHoursForDate(besa, date);
+    const slots = weekly.available && weekly.timeSlots.length > 0
       ? weekly.timeSlots
       : [{ id: '', start: '09:00', end: '17:00' }];
     return slots.map(slot => ({ id: generateTempId(), start: slot.start, end: slot.end }));
@@ -470,8 +348,7 @@ export default function OfficeHoursView() {
   ) => {
     const existing = besa.tempAdjustments.find(adj => adj.date === date && adj.source !== 'calendar');
     const others = besa.tempAdjustments.filter(adj => adj !== existing);
-    const usual = besa.officeHours[getDayKeyForDate(date)];
-    const usualSlots = usual?.available ? usual.timeSlots : [];
+    const usualSlots = getWeeklyHoursForDate(besa, date).timeSlots;
     const sorted = sortSlots(timeSlots);
     const temporary = sortSlots(temporarySlots.filter(slot => sorted.some(entry => sameSlot(entry, slot))));
     const next = revertIfUsual && sameSlots(usualSlots, sorted)
@@ -498,38 +375,26 @@ export default function OfficeHoursView() {
     | { action: 'add'; date: string; to: Slot }
     | { action: 'removeAll'; date: string };
 
-  // Permanent change to one weekly slot on that weekday, from `date` on. When the BESA's weekly
-  // hours come from Google Calendar, the Firebase Function edits their "{Name}'s Availability"
-  // recurring events and re-syncs; the site waits for it to finish. Otherwise only the site's
-  // weekly hours change (and, having no dates, apply to every week). Resolves to the BESA as
-  // it is afterwards, or null if it failed.
+  // Permanent change to one weekly slot on that weekday, from `date` on. All weekly hours are
+  // dated schedules on Google Calendar: the Firebase Function edits the BESA's "{Name}'s
+  // Availability" recurring events and re-syncs; the site waits for it to finish. Resolves to
+  // the BESA as it is afterwards, or null if it failed.
   const saveWeeklyChange = async (besa: Besa, change: WeeklyChange): Promise<Besa | null> => {
-    if (besa.officeHoursSource !== 'calendar') {
-      const day = getDayKeyForDate(change.date);
-      const dayHours = besa.officeHours[day] || { available: false, timeSlots: [] };
-      const timeSlots = change.action === 'add'
-        ? [...dayHours.timeSlots, { id: generateTempId(), ...change.to }]
-        : change.action === 'remove'
-          ? dayHours.timeSlots.filter(slot => !sameSlot(slot, change.from))
-          : change.action === 'change'
-            ? dayHours.timeSlots.map(slot => (sameSlot(slot, change.from) ? { ...slot, ...change.to } : slot))
-            : [];
-      const officeHours = change.action === 'removeAll'
-        ? Object.fromEntries(orderedDays.map(entry => [entry, { available: false, timeSlots: [] }]))
-        : {
-          ...besa.officeHours,
-          [day]: { available: timeSlots.length > 0, timeSlots: sortSlots(timeSlots) },
-        };
-      // Merge into the latest state; `besa` may be from before an earlier save in the same action
-      setBesas(prev => prev.map(entry => (entry.id === besa.id ? { ...entry, officeHours } : entry)));
-      const saved = await saveOfficeHoursChanges({ ...besa, officeHours });
-      return saved ? { ...besa, officeHours } : null;
+    if (getSchedulesForDate(besa.officeHourSchedules, change.date).length === 0) {
+      alert(`${besa.name} has no schedule covering that date. Add one on their card under Individual BESA Hours first.`);
+      return null;
     }
+    return runCalendarRequest(besa, change);
+  };
 
+  // Sends a change request that the Firebase Function applies to the BESA's Google Calendar
+  // series, then waits for it to finish and reloads. Resolves to the BESA as it is afterwards,
+  // or null if it failed.
+  const runCalendarRequest = async (besa: Besa, payload: object): Promise<Besa | null> => {
     try {
       const { data: request } = await api.post<{ id: string }>(
         `/api/besas/${besa.id}/office-hours/permanent-change`,
-        change
+        payload
       );
       const deadline = Date.now() + 90_000;
       while (Date.now() < deadline) {
@@ -549,19 +414,22 @@ export default function OfficeHoursView() {
       alert('Google Calendar is still updating. Refresh the page in a minute to see the new hours.');
       return besa;
     } catch (error) {
-      console.error('Failed to request permanent office-hours change:', error);
+      console.error('Failed to request office-hours change:', error);
       alert('Failed to save. Please try again.');
       return null;
     }
   };
+
+  // Set (or, with every day empty, clear) a BESA's weekly hours for a date range on Google Calendar
+  const saveSchedule = async (besa: Besa, schedule: ScheduleSave) =>
+    (await runCalendarRequest(besa, { action: 'setSchedule', ...schedule })) !== null;
 
   // Right-click "Change to permanent hours": `slot` on that date becomes weekly from then on.
   // If that day replaced some of the usual hours, the first one is changed to `slot` (and any
   // others removed); otherwise `slot` is added. That date's one-day change then shrinks to
   // what's still temporary, or goes away if the day now matches the weekly hours.
   const makeSlotPermanent = async (besa: Besa, date: string, slot: Slot) => {
-    const day = getDayKeyForDate(date);
-    const usualSlots = besa.officeHours[day]?.available ? besa.officeHours[day].timeSlots : [];
+    const usualSlots = getWeeklyHoursForDate(besa, date).timeSlots;
     const hours = getEffectiveDayHours(besa, date);
     const dayShifts = hours.available ? hours.timeSlots : [];
     const replaced = usualSlots.filter(usual => !dayShifts.some(shift => sameSlot(shift, usual)));
@@ -674,119 +542,16 @@ export default function OfficeHoursView() {
                     <p className="text-sm text-gray-500">{besa.email}</p>
                   </div>
                 </div>
-                {expandedBesas.has(besa.id) && (
-                  <button
-                    onClick={async (e) => {
-                      e.stopPropagation();
-                      if (editingOfficeHours === besa.id) {
-                        await saveOfficeHoursChanges(besa);
-                        setEditingOfficeHours(null);
-                      } else {
-                        setEditingOfficeHours(besa.id);
-                      }
-                    }}
-                    className="flex items-center space-x-1 px-3 py-1 text-blue-600 hover:bg-blue-50 rounded-lg text-sm font-medium">
-                    <Edit3 className="h-3 w-3" />
-                    <span>{editingOfficeHours === besa.id ? 'Cancel' : 'Edit'}</span>
-                  </button>
-                )}
               </div>
 
               {/* Expandable Content */}
               {expandedBesas.has(besa.id) && (
                 <div className="px-4 pb-4 border-t border-gray-100">
-                  <div className="space-y-3 mt-4">
-                    {orderedDays.map((day) => {
-                      const hours = besa.officeHours[day] || { available: false, timeSlots: [] };
-                      return (
-                        <div key={day} className="border border-gray-200 rounded-lg p-3">
-                          <div className="flex items-center justify-between mb-2">
-                            <span className="text-sm font-medium text-gray-700">{dayNames[day as keyof typeof dayNames]}</span>
-                            {editingOfficeHours === besa.id && (
-                              <input
-                                type="checkbox"
-                                checked={hours.available}
-                                onChange={(e) => updateBesaAvailability(besa.id, day, e.target.checked)}
-                                className="h-4 w-4 text-blue-600"
-                              />
-                            )}
-                          </div>
-                          
-                          {hours.available ? (
-                            <div className="space-y-2">
-                              {hours.timeSlots.map((slot) => (
-                                <div key={slot.id} className="flex items-center space-x-2">
-                                  {editingOfficeHours === besa.id ? (
-                                    <>
-                                      <input
-                                        type="time"
-                                        value={slot.start}
-                                        onChange={(e) => updateTimeSlot(besa.id, day, slot.id, 'start', e.target.value)}
-                                        className="px-2 py-1 border border-gray-300 rounded text-xs flex-1"
-                                      />
-                                      <span className="text-xs text-gray-500">to</span>
-                                      <input
-                                        type="time"
-                                        value={slot.end}
-                                        onChange={(e) => updateTimeSlot(besa.id, day, slot.id, 'end', e.target.value)}
-                                        className="px-2 py-1 border border-gray-300 rounded text-xs flex-1"
-                                      />
-                                      {hours.timeSlots.length > 1 && (
-                                        <button
-                                          onClick={() => removeTimeSlot(besa.id, day, slot.id)}
-                                          className="p-1 text-red-500 hover:bg-red-50 rounded">
-                                          <Trash2 className="h-3 w-3" />
-                                        </button>
-                                      )}
-                                    </>
-                                  ) : (
-                                    <span className="text-sm text-gray-600 flex-1">
-                                      {formatTime12Hour(slot.start)} - {formatTime12Hour(slot.end)}
-                                    </span>
-                                  )}
-                                </div>
-                              ))}
-                              
-                              {editingOfficeHours === besa.id && hours.available && (
-                                <button
-                                  onClick={() => addTimeSlot(besa.id, day)}
-                                  className="flex items-center space-x-1 text-blue-600 hover:bg-blue-50 rounded px-2 py-1 text-xs">
-                                  <Plus className="h-3 w-3" />
-                                  <span>Add Time Slot</span>
-                                </button>
-                              )}
-                            </div>
-                          ) : (
-                            !editingOfficeHours && (
-                              <span className="text-sm text-gray-500">Unavailable</span>
-                            )
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  {editingOfficeHours === besa.id && (
-                    <div className="mt-4 flex justify-end">
-                      <button
-                        onClick={async () => {
-                          const besaToSave = besas.find(b => b.id === editingOfficeHours);
-                          if (!besaToSave) return;
-
-                          try {
-                            await saveOfficeHoursChanges(besaToSave);
-                            setEditingOfficeHours(null); 
-                          } catch (error) {
-                            console.error('Failed to save office hours:', error);
-                            alert('Failed to save changes. Please try again.');
-                          }
-                        }}
-                        className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 text-sm flex items-center space-x-1">
-                        <Save className="h-3 w-3" />
-                        <span>Save Changes</span>
-                      </button>
-                    </div>
-                  )}
+                  <OfficeHourSchedulesList
+                    besaName={besa.name}
+                    schedules={besa.officeHourSchedules}
+                    onSave={schedule => saveSchedule(besa, schedule)}
+                  />
 
                   {/* Temporary, date-specific changes: tempAdjustments and tempUnavailability */}
                   {(() => {

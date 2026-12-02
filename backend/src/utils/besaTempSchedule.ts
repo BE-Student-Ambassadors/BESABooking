@@ -1,10 +1,15 @@
 // Backend copy of src/functions/besaTempSchedule.ts; keep the two in sync.
-// Helpers for temporary, date-specific changes to a BESA's schedule. Two kinds are stored
-// on the Besas doc alongside the recurring weekly officeHours:
+// Helpers for a BESA's dated weekly schedules and temporary, date-specific changes. Two kinds
+// of temporary change are stored on the Besas doc alongside officeHourSchedules:
 //   - tempAdjustments:    replacement office hours for one date (e.g. working 1-5 instead of 9-12)
 //   - tempUnavailability: time the BESA is out on one date, all day or a window (e.g. dentist)
 // For a given date, a tempAdjustment replaces that weekday's office hours, and
 // tempUnavailability is then subtracted on top of whichever hours apply.
+//
+// Weekly hours are dated: officeHourSchedules holds weekly patterns that each apply between a
+// start and an end date (e.g. fall quarter, then winter quarter). A date no schedule covers has
+// no office hours (breaks), and a BESA without schedules has none at all. The undated
+// officeHours field on the doc is not used for availability.
 
 const HHMM = /^\d{2}:\d{2}$/;
 
@@ -98,16 +103,82 @@ export const sameSlots = (a: Array<{ start: string; end: string }>, b: Array<{ s
   return key(a) === key(b);
 };
 
+const YMD = /^\d{4}-\d{2}-\d{2}$/;
+
+// Accepts { available, timeSlots } or the older { start, end } per day; any other day is off.
+export const normalizeWeeklyHours = (raw: unknown): Record<string, DayHours> =>
+  Object.fromEntries(DAY_KEYS.map((day) => {
+    const hours = (raw && typeof raw === "object" ? (raw as Record<string, unknown>)[day] : null) as Record<string, unknown> | null;
+    if (hours && Array.isArray(hours.timeSlots)) {
+      return [day, { available: !!hours.available, timeSlots: readSlots(hours.timeSlots) }];
+    }
+    if (hours && typeof hours.start === "string" && typeof hours.end === "string" && HHMM.test(hours.start) && HHMM.test(hours.end)) {
+      return [day, { available: true, timeSlots: [{ id: generateTempId(), start: hours.start, end: hours.end }] }];
+    }
+    return [day, { available: false, timeSlots: [] }];
+  }));
+
+// Entries without a valid start date, or ending before they start, are dropped.
+export const normalizeOfficeHourSchedules = (raw: unknown): OfficeHourSchedule[] =>
+  (Array.isArray(raw) ? raw : []).flatMap((value: unknown) => {
+    if (!value || typeof value !== "object") return [];
+    const entry = value as Record<string, unknown>;
+    if (typeof entry.startDate !== "string" || !YMD.test(entry.startDate)) return [];
+    const endDate = typeof entry.endDate === "string" && YMD.test(entry.endDate) ? entry.endDate : null;
+    if (endDate && endDate < entry.startDate) return [];
+    return [{
+      id: typeof entry.id === "string" ? entry.id : generateTempId(),
+      startDate: entry.startDate,
+      endDate,
+      officeHours: normalizeWeeklyHours(entry.officeHours),
+      ...(typeof entry.label === "string" && entry.label.trim() ? { label: entry.label.trim() } : {}),
+      ...(entry.source === "calendar" ? { source: "calendar" as const } : {}),
+      ...(Array.isArray(entry.calendarEventIds)
+        ? { calendarEventIds: entry.calendarEventIds.filter((id): id is string => typeof id === "string") }
+        : {}),
+      createdAt: typeof entry.createdAt === "string" ? entry.createdAt : "",
+    }];
+  }).sort((a, b) => a.startDate.localeCompare(b.startDate));
+
+export const scheduleCoversDate = (schedule: OfficeHourSchedule, date: string) =>
+  schedule.startDate <= date && (!schedule.endDate || date <= schedule.endDate);
+
+// Every schedule whose date range includes the date.
+export const getSchedulesForDate = (schedules: OfficeHourSchedule[] = [], date: string) =>
+  schedules.filter((schedule) => scheduleCoversDate(schedule, date));
+
+type ScheduledBesa = {
+  officeHourSchedules?: OfficeHourSchedule[];
+  tempAdjustments?: TempAdjustment[];
+};
+
+/**
+ * A BESA's usual (weekly) hours on a YYYY-MM-DD date, ignoring tempAdjustments: the weekday's
+ * hours from every schedule covering the date, merged. outOfSchedule is true when no
+ * schedule covers the date, so they're out that day.
+ */
+export const getWeeklyHoursForDate = (besa: ScheduledBesa, date: string): DayHours & { outOfSchedule: boolean } => {
+  const day = getDayKeyForDate(date);
+  const covering = getSchedulesForDate(besa.officeHourSchedules, date);
+  const unique = new Map(
+    covering
+      .flatMap((schedule) => (schedule.officeHours[day]?.available ? schedule.officeHours[day].timeSlots : []))
+      .map((slot) => [`${slot.start}-${slot.end}`, slot])
+  );
+  const timeSlots = [...unique.values()].sort((a, b) => a.start.localeCompare(b.start));
+  return { available: timeSlots.length > 0, timeSlots, outOfSchedule: covering.length === 0 };
+};
+
 /**
  * The office hours that apply to a BESA on a specific YYYY-MM-DD date:
  * a tempAdjustment for that date if one exists (a site-made one wins over calendar-made ones),
- * otherwise the recurring weekday hours.
+ * otherwise the weekday hours of the schedule covering that date (none outside every schedule).
  * (tempUnavailability is not applied here; check it with isBlockedByUnavailability.)
  */
 export const getEffectiveDayHours = (
-  besa: { officeHours?: Record<string, DayHours>; tempAdjustments?: TempAdjustment[] },
+  besa: ScheduledBesa,
   date: string
-): DayHours & { adjusted: boolean } => {
+): DayHours & { adjusted: boolean; outOfSchedule: boolean } => {
   // A site-made change decides that day on its own; calendar-made ones only apply without one
   const forDate = getEntriesForDate(besa.tempAdjustments, date);
   const siteMade = forDate.filter((adj) => adj.source !== "calendar");
@@ -116,10 +187,9 @@ export const getEffectiveDayHours = (
     // The same slot can come from both a site-made and a calendar-made adjustment
     const unique = new Map(adjustments.flatMap((adj) => adj.timeSlots).map((slot) => [`${slot.start}-${slot.end}`, slot]));
     const timeSlots = [...unique.values()].sort((a, b) => a.start.localeCompare(b.start));
-    return { available: timeSlots.length > 0, timeSlots, adjusted: true };
+    return { available: timeSlots.length > 0, timeSlots, adjusted: true, outOfSchedule: false };
   }
-  const weekly = besa.officeHours?.[getDayKeyForDate(date)];
-  return { available: !!weekly?.available, timeSlots: weekly?.timeSlots || [], adjusted: false };
+  return { ...getWeeklyHoursForDate(besa, date), adjusted: false };
 };
 
 /**

@@ -2,24 +2,24 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { CalendarClock, ChevronLeft, ChevronRight, Plus, Repeat, Trash2 } from 'lucide-react';
 import {
-  getDayKeyForDate,
   getEffectiveDayHours,
   getEntriesForDate,
   getLocalDateString,
+  getWeeklyHoursForDate,
   sameSlots,
 } from '../../../functions/besaTempSchedule.ts';
 import { groupUnavailabilityByName } from '../../../functions/groupUnavailability.ts';
 
-// Weekly calendar view of office hours, for one BESA or everyone ("All"). Weeks are a
-// carousel: this week plus every week with an upcoming temporary change; the weeks skipped
-// in between are listed as dates. Dragging a block (or its bottom edge) on today or a later
+// Weekly calendar view of office hours, for one BESA or everyone ("All"). Like a regular
+// calendar it pages through every week (past or future), showing the hours of whichever dated
+// schedule covers each day plus that day's temporary changes. Dragging a block (or its bottom edge) on today or a later
 // day asks whether to make it a temporary (that day only) or permanent (weekly) change.
 
 export type CalendarBesa = {
   id: string;
   name: string;
   email: string;
-  officeHours: Record<string, DayHours>;
+  officeHourSchedules: OfficeHourSchedule[];
   tempAdjustments: TempAdjustment[];
   tempUnavailability: TempUnavailability[];
   officeHoursSource?: 'calendar';
@@ -83,10 +83,6 @@ type ConfirmConvert<T> = { besa: T; date: string; slot: Slot; target: 'temporary
 
 type RemoveDraft<T> = { besa: T; date: string; slot: Slot; scope: 'day' | 'weekday' | 'all' };
 
-type Slide = {
-  weekStart: string;
-  skipped?: { from: string; to: string }; // weeks with no changes before this one
-};
 
 type DragState = {
   besaId: string;
@@ -224,7 +220,7 @@ export default function OfficeHoursCalendar<T extends CalendarBesa>({
   besas, onSetDayHours, onWeeklyChange, onMakePermanent, onRemoveHours,
 }: OfficeHoursCalendarProps<T>) {
   const [selectedId, setSelectedId] = useState<string>(ALL);
-  const [slideIndex, setSlideIndex] = useState(0);
+  const [weekStart, setWeekStart] = useState(() => startOfWeek(getLocalDateString()));
   const [drag, setDrag] = useState<DragState | null>(null);
   const [savingDate, setSavingDate] = useState<string | null>(null);
   const [savingMessage, setSavingMessage] = useState('');
@@ -243,57 +239,39 @@ export default function OfficeHoursCalendar<T extends CalendarBesa>({
   );
   const colorOf = (besaId: string) => PALETTE[Math.max(besas.findIndex(besa => besa.id === besaId), 0) % PALETTE.length];
 
-  useEffect(() => {
-    setSlideIndex(0);
-  }, [selectedId]);
-
-  // Upcoming dates with any temporary change for the BESAs shown
+  // Upcoming dates with any temporary change for the BESAs shown (quick links to those weeks)
   const changeDates = useMemo(() => [...new Set(visible.flatMap(besa => [
     ...besa.tempAdjustments.map(adj => adj.date),
     ...besa.tempUnavailability.map(entry => entry.date),
   ]))].filter(date => date >= today).sort(), [visible, today]);
 
-  const slides = useMemo(() => {
-    const currentWeek = startOfWeek(today);
-    const changeWeeks = [...new Set(changeDates.map(startOfWeek))].filter(week => week > currentWeek);
-    const result: Slide[] = [{ weekStart: currentWeek }];
-    let previousWeek = currentWeek;
-    changeWeeks.forEach(week => {
-      const gapStart = addDays(previousWeek, 7);
-      result.push({ weekStart: week, ...(gapStart < week ? { skipped: { from: gapStart, to: addDays(week, -1) } } : {}) });
-      previousWeek = week;
-    });
-    return result;
-  }, [changeDates, today]);
+  const changeWeeks = useMemo(() => [...new Set(changeDates.map(startOfWeek))], [changeDates]);
+  const thisWeek = startOfWeek(today);
 
-  const currentIndex = Math.min(slideIndex, slides.length - 1);
-
-  // One shared hour range for every slide, padded an hour on each side
+  // The week's hour range, padded an hour on each side (9-5 at least)
   const [rangeStart, rangeEnd] = useMemo(() => {
     let min = 9 * 60;
     let max = 17 * 60;
-    slides.forEach(slide => {
-      weekDates(slide.weekStart).forEach(date => {
-        visible.forEach(besa => {
-          const hours = getEffectiveDayHours(besa, date);
-          if (hours.available) {
-            hours.timeSlots.forEach(slot => {
-              min = Math.min(min, toMinutes(slot.start));
-              max = Math.max(max, toMinutes(slot.end));
-            });
-          }
-          if (!showAll) {
-            getEntriesForDate(besa.tempUnavailability, date).forEach(entry => {
-              if (isAllDay(entry)) return;
-              min = Math.min(min, toMinutes(entry.start!));
-              max = Math.max(max, toMinutes(entry.end!));
-            });
-          }
-        });
+    weekDates(weekStart).forEach(date => {
+      visible.forEach(besa => {
+        const hours = getEffectiveDayHours(besa, date);
+        if (hours.available) {
+          hours.timeSlots.forEach(slot => {
+            min = Math.min(min, toMinutes(slot.start));
+            max = Math.max(max, toMinutes(slot.end));
+          });
+        }
+        if (!showAll) {
+          getEntriesForDate(besa.tempUnavailability, date).forEach(entry => {
+            if (isAllDay(entry)) return;
+            min = Math.min(min, toMinutes(entry.start!));
+            max = Math.max(max, toMinutes(entry.end!));
+          });
+        }
       });
     });
     return [Math.max(0, Math.floor(min / 60) * 60 - 60), Math.min(DAY_MINUTES, Math.ceil(max / 60) * 60 + 60)];
-  }, [slides, visible, showAll]);
+  }, [weekStart, visible, showAll]);
 
   const minutesToPx = (minutes: number) => ((minutes - rangeStart) / 60) * HOUR_PX;
   const gridHeight = minutesToPx(rangeEnd);
@@ -428,8 +406,8 @@ export default function OfficeHoursCalendar<T extends CalendarBesa>({
   }, [menu]);
 
   const inWeeklyHours = (besa: T, date: string, slot: Slot) => {
-    const usual = besa.officeHours[getDayKeyForDate(date)];
-    return !!usual?.available && usual.timeSlots.some(entry => sameSlot(entry, slot));
+    const usual = getWeeklyHoursForDate(besa, date);
+    return usual.available && usual.timeSlots.some(entry => sameSlot(entry, slot));
   };
 
   const openAddDialog = (target: ContextMenu) => {
@@ -476,9 +454,7 @@ export default function OfficeHoursCalendar<T extends CalendarBesa>({
       // Compare against what it would sit next to: the day's remaining hours, or the weekly hours
       const existing = addDraft.mode === 'temporary'
         ? day.shifts.filter(entry => !replaced.some(other => sameSlot(entry, other)))
-        : (besa.officeHours[getDayKeyForDate(addDraft.date)]?.available
-          ? besa.officeHours[getDayKeyForDate(addDraft.date)].timeSlots
-          : []);
+        : getWeeklyHoursForDate(besa, addDraft.date).timeSlots;
       const overlap = existing.find(entry => entry.start < slot.end && slot.start < entry.end);
       if (overlap) error = `Overlaps their ${formatSlots([overlap])} hours.`;
     }
@@ -541,7 +517,7 @@ export default function OfficeHoursCalendar<T extends CalendarBesa>({
 
   // Changes in a week, with repeated unavailability of the same name grouped per BESA
   const weekChanges = (weekStart: string) => {
-    const dates = new Set(weekDates(weekStart).filter(date => date >= today));
+    const dates = new Set(weekDates(weekStart));
     return visible.flatMap(besa => [
       ...besa.tempAdjustments.filter(adj => dates.has(adj.date)).map(adj => ({
         key: `${besa.id}-a-${adj.id}`,
@@ -688,6 +664,8 @@ export default function OfficeHoursCalendar<T extends CalendarBesa>({
   const renderDayHeader = (date: string) => {
     const adjustedCount = visible.filter(besa => getEffectiveDayHours(besa, date).adjusted).length;
     const outNames = visible.filter(besa => getEntriesForDate(besa.tempUnavailability, date).length > 0).map(besa => besa.name);
+    // BESAs with dated schedules, none of which covers this date (a break)
+    const offSchedule = visible.filter(besa => getEffectiveDayHours(besa, date).outOfSchedule).map(besa => besa.name);
     const calendarAdjusted = visible.some(besa =>
       getEntriesForDate(besa.tempAdjustments, date).some(adj => adj.source === 'calendar')
     );
@@ -706,6 +684,11 @@ export default function OfficeHoursCalendar<T extends CalendarBesa>({
               Out{showAll && outNames.length > 1 ? ` ×${outNames.length}` : ''}
             </span>
           )}
+          {offSchedule.length > 0 && (
+            <span className="text-[10px] font-medium text-gray-600 bg-gray-100 px-1.5 rounded" title={`No schedule covers this date: ${offSchedule.join(', ')}`}>
+              No schedule{showAll && offSchedule.length > 1 ? ` ×${offSchedule.length}` : ''}
+            </span>
+          )}
         </div>
       </div>
     );
@@ -717,12 +700,12 @@ export default function OfficeHoursCalendar<T extends CalendarBesa>({
     return (hours.available && hours.timeSlots.length > 0) || getEntriesForDate(besa.tempUnavailability, date).length > 0;
   });
 
-  const renderWeek = (slide: Slide) => {
+  const renderWeek = (week: string) => {
     // weekDates starts on Monday, so indexes 5 and 6 are the weekend
-    const dates = weekDates(slide.weekStart).filter((date, index) => index < 5 || hasAnythingOn(date));
-    const changes = weekChanges(slide.weekStart);
+    const dates = weekDates(week).filter((date, index) => index < 5 || hasAnythingOn(date));
+    const changes = weekChanges(week);
     return (
-      <div key={slide.weekStart} className="w-full shrink-0 px-0.5">
+      <div key={week} className="w-full">
         <div className="bg-white rounded-xl shadow-sm border p-4">
           {changes.length > 0 && (
             <ul className="mb-3 space-y-1 text-xs">
@@ -763,7 +746,19 @@ export default function OfficeHoursCalendar<T extends CalendarBesa>({
     );
   };
 
-  const slide = slides[currentIndex];
+  // For one BESA: which schedule(s) this week falls in, or that none does (a break)
+  const weekScheduleNote = (() => {
+    if (showAll || visible.length !== 1) return '';
+    const dates = weekDates(weekStart);
+    const covering = visible[0].officeHourSchedules.filter(schedule =>
+      dates.some(date => schedule.startDate <= date && (!schedule.endDate || date <= schedule.endDate)));
+    if (covering.length === 0) return 'No schedule this week: out';
+    return covering.map(schedule =>
+      `Schedule ${formatDate(schedule.startDate, { month: 'short', day: 'numeric' })} – ${schedule.endDate ? formatDate(schedule.endDate, { month: 'short', day: 'numeric', year: 'numeric' }) : 'no end'}`
+    ).join(' · ');
+  })();
+  const changeCount = weekChanges(weekStart).length;
+
 
   return (
     <div className="space-y-4">
@@ -787,54 +782,60 @@ export default function OfficeHoursCalendar<T extends CalendarBesa>({
         })}
       </div>
 
-      {/* Week carousel controls */}
-      <div className="bg-white rounded-xl shadow-sm border p-3 flex items-center gap-3">
+      {/* Week navigation */}
+      <div className="bg-white rounded-xl shadow-sm border p-3 flex flex-wrap items-center gap-3">
         <button
-          onClick={() => setSlideIndex(currentIndex - 1)}
-          disabled={currentIndex === 0}
+          onClick={() => setWeekStart(addDays(weekStart, -7))}
           aria-label="Previous week"
-          className="p-2 rounded-lg border text-gray-600 hover:bg-gray-50 disabled:opacity-40">
+          className="p-2 rounded-lg border text-gray-600 hover:bg-gray-50">
           <ChevronLeft className="h-4 w-4" />
         </button>
-        <div className="flex-1 min-w-0 text-center">
+        <button
+          onClick={() => setWeekStart(addDays(weekStart, 7))}
+          aria-label="Next week"
+          className="p-2 rounded-lg border text-gray-600 hover:bg-gray-50">
+          <ChevronRight className="h-4 w-4" />
+        </button>
+        <button
+          onClick={() => setWeekStart(thisWeek)}
+          disabled={weekStart === thisWeek}
+          className="px-3 py-1.5 rounded-lg border text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-40">
+          Today
+        </button>
+        <div className="flex-1 min-w-0">
           <div className="text-base font-semibold text-gray-900">
-            Week of {formatDate(slide.weekStart, { month: 'short', day: 'numeric', year: 'numeric' })}
-            {slide.weekStart === startOfWeek(today) && (
+            {formatDate(weekStart, { month: 'short', day: 'numeric' })} – {formatDate(addDays(weekStart, 6), { month: 'short', day: 'numeric', year: 'numeric' })}
+            {weekStart === thisWeek && (
               <span className="ml-2 align-middle text-xs font-medium text-blue-700 bg-blue-50 px-2 py-0.5 rounded-full">This week</span>
             )}
           </div>
           <div className="text-xs text-gray-500">
-            {slides.length === 1
-              ? 'No upcoming changes'
-              : `${currentIndex + 1} of ${slides.length} weeks with changes`}
-            {slide.skipped && (
-              <span className="text-gray-400">
-                {' · Skipped '}
-                {formatDate(slide.skipped.from, { month: 'short', day: 'numeric' })} – {formatDate(slide.skipped.to, { month: 'short', day: 'numeric' })}
-                {' (usual hours)'}
-              </span>
-            )}
+            {changeCount === 0 ? 'No temporary changes' : `${changeCount} temporary change${changeCount === 1 ? '' : 's'}`}
+            {weekScheduleNote && <span className="text-gray-400">{` · ${weekScheduleNote}`}</span>}
           </div>
         </div>
-        <button
-          onClick={() => setSlideIndex(currentIndex + 1)}
-          disabled={currentIndex >= slides.length - 1}
-          aria-label="Next week with changes"
-          className="p-2 rounded-lg border text-gray-600 hover:bg-gray-50 disabled:opacity-40">
-          <ChevronRight className="h-4 w-4" />
-        </button>
+        <label className="flex items-center gap-2 text-xs text-gray-500">
+          Go to
+          <input
+            type="date"
+            value={weekStart}
+            onChange={e => e.target.value && setWeekStart(startOfWeek(e.target.value))}
+            className="px-2 py-1 border border-gray-300 rounded text-sm text-gray-700"
+          />
+        </label>
       </div>
 
-      {slides.length > 1 && (
-        <div className="flex justify-center gap-1.5 flex-wrap">
-          {slides.map((entry, index) => (
+      {changeWeeks.length > 0 && (
+        <div className="flex items-center justify-center gap-1.5 flex-wrap">
+          <span className="text-xs text-gray-500">Weeks with changes:</span>
+          {changeWeeks.map(week => (
             <button
-              key={entry.weekStart}
-              onClick={() => setSlideIndex(index)}
-              aria-label={`Week of ${formatDate(entry.weekStart, { month: 'short', day: 'numeric' })}`}
-              className={`text-xs px-2 py-0.5 rounded-full border ${index === currentIndex ? 'bg-gray-900 text-white border-gray-900' : 'text-gray-600 border-gray-200 hover:bg-gray-50'}`}
+              key={week}
+              onClick={() => setWeekStart(week)}
+              aria-label={`Week of ${formatDate(week, { month: 'short', day: 'numeric' })}`}
+              className={`text-xs px-2 py-0.5 rounded-full border ${week === weekStart ? 'bg-gray-900 text-white border-gray-900' : 'text-gray-600 border-gray-200 hover:bg-gray-50'}`}
             >
-              {formatDate(entry.weekStart, { month: 'short', day: 'numeric' })}
+              {formatDate(week, { month: 'short', day: 'numeric' })}
             </button>
           ))}
         </div>
@@ -860,15 +861,7 @@ export default function OfficeHoursCalendar<T extends CalendarBesa>({
         <div className="text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">{savingMessage}</div>
       )}
 
-      {/* Slides */}
-      <div className="overflow-hidden">
-        <div
-          className="flex transition-transform duration-300 ease-out"
-          style={{ transform: `translateX(-${currentIndex * 100}%)` }}
-        >
-          {slides.map(renderWeek)}
-        </div>
-      </div>
+      {renderWeek(weekStart)}
 
       {/* Right-click menu */}
       {menu && (() => {
@@ -1219,8 +1212,7 @@ export default function OfficeHoursCalendar<T extends CalendarBesa>({
         const weekday = formatDate(pending.date, { weekday: 'long' });
         const dayLabel = formatDate(pending.date, { weekday: 'long', month: 'short', day: 'numeric' });
         const fromCalendar = pending.besa.officeHoursSource === 'calendar';
-        const usual = pending.besa.officeHours[getDayKeyForDate(pending.date)];
-        const backToUsual = sameSlots(usual?.available ? usual.timeSlots : [], pendingResult(pending).timeSlots);
+        const backToUsual = sameSlots(getWeeklyHoursForDate(pending.besa, pending.date).timeSlots, pendingResult(pending).timeSlots);
         const others = pending.shifts.filter(entry => !sameSlot(entry, pending.from));
         return (
           <div
